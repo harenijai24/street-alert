@@ -1,10 +1,68 @@
-import { useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
+import type { Session } from '@supabase/supabase-js'
 import { MapView } from './components/MapView'
+import { ReportView } from './components/ReportView'
+import { ensureAuthenticatedSession, getAuthErrorMessage } from './lib/auth'
+import { supabase } from './lib/supabase'
 
 type View = 'map' | 'report' | 'about'
 
 function App() {
   const [view, setView] = useState<View>('map')
+  const [authError, setAuthError] = useState<string | null>(null)
+  const [isAuthenticating, setIsAuthenticating] = useState(true)
+
+  const handleEnsureSession = useCallback(async (): Promise<Session> => {
+    setIsAuthenticating(true)
+    try {
+      const session = await ensureAuthenticatedSession()
+      setAuthError(null)
+      return session
+    } catch (error) {
+      const message = getAuthErrorMessage(error)
+      setAuthError(message)
+      throw error
+    } finally {
+      setIsAuthenticating(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    let isActive = true
+
+    void ensureAuthenticatedSession()
+      .then(() => {
+        if (isActive) {
+          setAuthError(null)
+        }
+      })
+      .catch((error: unknown) => {
+        if (isActive) {
+          setAuthError(getAuthErrorMessage(error))
+        }
+      })
+      .finally(() => {
+        if (isActive) {
+          setIsAuthenticating(false)
+        }
+      })
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (!isActive) {
+        return
+      }
+      if (session?.user) {
+        setAuthError(null)
+      }
+    })
+
+    return () => {
+      isActive = false
+      subscription.unsubscribe()
+    }
+  }, [])
 
   return (
     <div className="app-shell">
@@ -17,14 +75,32 @@ function App() {
         About
       </button>
 
+      {authError && view !== 'report' && (
+        <div className="auth-banner" role="alert">
+          <span>{authError}</span>
+          <button
+            type="button"
+            className="auth-banner-retry"
+            onClick={() => {
+              void handleEnsureSession().catch(() => undefined)
+            }}
+            disabled={isAuthenticating}
+          >
+            {isAuthenticating ? 'Retrying…' : 'Retry'}
+          </button>
+        </div>
+      )}
+
       <main className="app-content">
         {view === 'map' && <MapView />}
 
         {view === 'report' && (
-          <section className="placeholder-view" aria-labelledby="report-heading">
-            <h1 id="report-heading">Report</h1>
-            <p>Street alert reporting will be available here soon.</p>
-          </section>
+          <ReportView
+            authError={authError}
+            isAuthenticating={isAuthenticating}
+            onEnsureSession={handleEnsureSession}
+            onReportSubmitted={() => setView('map')}
+          />
         )}
 
         {view === 'about' && (
